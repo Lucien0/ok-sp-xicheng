@@ -7,14 +7,15 @@ from collections import Counter
 import re
 
 from src.daily_flow.modules.vine_rules import HAND_COUNTS, MASKED, RANKS, _draw_keep, _remainder, choose
-from src.daily_flow.vine_engine import advise, es_play, es_value, market, planner, rollout, strategy
+from src.daily_flow.vine_engine import advise, es_play, es_value, highscore, market, planner, rollout, strategy
 
 SUIT = {'Y': 'M', 'R': 'R', 'B': 'S', 'G': 'F'}
 POLICY_OPTION = '红藤出牌策略'
 LOCAL_POLICY = '原版'
 CLASSIC_POLICY = '上游经典'
 ES_POLICY = '上游新策略 E_s'
-POLICIES = (CLASSIC_POLICY, ES_POLICY, LOCAL_POLICY)
+HIGHSCORE_POLICY = '高分稳过'
+POLICIES = (CLASSIC_POLICY, ES_POLICY, HIGHSCORE_POLICY, LOCAL_POLICY)
 
 
 
@@ -120,6 +121,9 @@ class Strategy:
         if self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6):
             path = 'upstream_es'
             action, indices, best = es_play.choose(list(map(convert, known)), st, needed + 1)
+        elif self.policy == HIGHSCORE_POLICY:
+            path = 'highscore'
+            action, indices, best = highscore.choose(list(map(convert, known)), st, needed + 1)
         elif self.policy in (CLASSIC_POLICY, ES_POLICY):
             path = 'upstream_classic'
             hand = list(map(convert, known))
@@ -138,7 +142,7 @@ class Strategy:
         self.decision_trace = dict(path=path, chips=best['传闻'], multiplier=best['可信度'],
                                    scoring_cards=best['计分牌'], estimate=best['分数'],
                                    estimate_kind='played_combo' if action == 'play' else 'current_hand_preview',
-                                   scoring_mode='enhanced' if path in ('planner','upstream_es') else 'standard')
+                                   scoring_mode='enhanced' if path in ('planner', 'upstream_es', 'highscore') else 'standard')
         check_action(action, indices, len(known), discards)
         selected = tuple(sorted(visible[i - 1] for i in indices))
         return action, selected, best['牌型'], best['分数']
@@ -183,7 +187,7 @@ class Strategy:
     def shop_round(self):
         """中途接手后重挑战可能没有角色记录，只能用已见过的手牌和次数判断购物条件。"""
         resumed = self.role is None and self.round_shape == (8, 4, 3)
-        if (self.role == 1 or resumed) and self.policy in (CLASSIC_POLICY, ES_POLICY):
+        if (self.role == 1 or resumed) and self.policy in (CLASSIC_POLICY, ES_POLICY, HIGHSCORE_POLICY):
             match = re.fullmatch(r'([1-9]|1[0-3])/14', self.round or '')
             if match:
                 return int(match[1])
@@ -222,7 +226,7 @@ class Strategy:
 
     def sell_pair(self, offers):
         rnd = self.shop_round()
-        if self.policy != ES_POLICY or self.role != 1 or not rnd or not self.round_shape:
+        if self.policy not in (ES_POLICY, HIGHSCORE_POLICY) or self.role != 1 or not rnd or not self.round_shape:
             return None
         held = self.knowers
         white = [o for o in offers if o.category == 'white' and o.owned == o.capacity == len(held)
@@ -250,7 +254,7 @@ class Strategy:
         if rnd and rnd < 13:
             # 反复进店时，先把成对和同族升起来。最后一店再用余钱补其他牌型。
             offers = [o for o in offers if o.category != 'upgrade' or o.kind in ('成对', '同族')]
-        if self.policy == ES_POLICY:
+        if self.policy in (ES_POLICY, HIGHSCORE_POLICY):
             chosen, active = self._enhanced_shop(offers)
             if active:
                 return chosen
