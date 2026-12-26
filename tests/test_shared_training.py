@@ -81,6 +81,26 @@ class SharedTrainingTests(unittest.TestCase):
         self.assertEqual(shared.spent, 30)
         self.assertEqual(self.moves.count('training_enter'), 1)
 
+    def test_daily_budget_stops_at_shared_limit_for_both_rates(self):
+        for rate, fee in ((tr.SINGLE, 30), (tr.DOUBLE, 60)):
+            with self.subTest(rate=rate):
+                self.moves.clear()
+                self.task.config.update({
+                    tr.training_options.AUTO: True, tr.RATE: rate, tr.BUDGET: 2*fee,
+                    reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: fee,
+                })
+                shared = self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+                receipt = tr.TrainingReceipt()
+                self.play(tr.Scene('list', (872, 458), 240), 'retry', receipt=receipt,
+                          policy=tr.RunPolicy.read(self.task, daily=True))
+                self.assertEqual((shared.energy_used, shared.energy_remaining), (fee, 0))
+                self.assertEqual(len(receipt.rounds), 1)
+                self.assertTrue(receipt.submitted and receipt.verified and receipt.limit_reached)
+                self.assertEqual(self.moves.count('training_enter'), 1)
+                self.assertEqual(self.moves.count('training_confirm'), 1)
+                self.assertNotIn('training_retry', self.moves)
+                self.assertFalse(self.journal.has_pending())
+
     def test_rejected_binding_keeps_journal_without_click(self):
         shared = reward_budget.ResourceBudget(180, 0)
         with patch.object(shared, 'begin', return_value=False), self.assertRaises(RuntimeError):

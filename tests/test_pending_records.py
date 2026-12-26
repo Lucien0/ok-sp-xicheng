@@ -2214,6 +2214,18 @@ class ReceiptRuleTests(Fixture):
         restarted.confirm(token, evidence='同一笔只读回执')
         self.assertFalse(restarted.has_pending())
 
+    def test_legacy_weekly_claim_still_blocks_energy_after_restart(self):
+        name = 'daily-pending-weekly-review.json'
+        payload = self.write(name, daily_record(
+            module_id='weekly_review', action_id='weekly_reward', expected_page='永恒与瞬息',
+            token='weekly_review:weekly_reward:1766000000000000001', target_key='weekly_claim_confirm'))
+        restarted = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
+        self.assertEqual([r.kind for r in list_pending_records(restarted)], ['weekly_review'])
+        for module in ('training', 'hotel'):
+            with self.subTest(module=module), self.assertRaises(PendingOperationError):
+                restarted.for_module(module).assert_clear()
+        self.assertEqual(self.tree(), {name: payload})
+
     def test_scoped_records_block_only_their_scope(self):
         self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
                                                       mutating=True))
