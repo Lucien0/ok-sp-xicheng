@@ -48,7 +48,6 @@ STATE_LABELS = {
 SPENDING_MODULES = {
     'training': 'energy',
     'weekly': 'energy',
-    'weekly_review': 'energy',
     'extra_hotel': 'energy',
     'extra_coffee': 'idle_trip',
     'extra_vine': 'idle_trip',
@@ -328,7 +327,7 @@ def from_daily_report(
         config_digest=config_digest,
         order=ordered,
         items=tuple(items),
-        budget=BudgetSnapshot.from_shared_budget(budget) if budget is not None else None,
+        budget=snapshot_shared_budget(budget) if budget is not None else None,
         pending_lock_files=tuple(sorted(report.locks.keys())),
         stop_reason=stop_reason or report.overall_status,
     )
@@ -410,7 +409,6 @@ _GLOBAL_PENDING = '存在阻止全部自动输入的待核验记录。请先在�
 
 _MODULE_JOURNAL_SCOPE = {
     'weekly': 'weekly',
-    'weekly_review': 'weekly_review',
     'extra_coffee': 'coffee',
     'extra_idle': 'coffee',
     'extra_vine': 'vine',
