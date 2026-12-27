@@ -9,6 +9,7 @@ from src.daily_flow.key_vision import hud_key
 from src.daily_flow.modules import detective_reader as detective
 from src.daily_flow.modules.pc_page import _red, page
 
+PENDING_EXIT = 'pending_exit'
 COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
           'obtained', 'mail_got', 'close_text')
 NEEDS = {
@@ -87,12 +88,12 @@ def activity_hud(frame, task, hit, threshold):
     return hud_key(frame, getattr(getattr(task, 'executor', None), 'feature_set', None))
 
 
-def read_pc(frame, task, features, mode, *, read_page=None):
+def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
     if frame.shape[:2] != (1080, 1920):
         raise ValueError('请使用 1920×1080 客户区')
-    def hit(name, x, y, r, b, threshold=.84, *, mirror=False):
+    def hit(name, x, y, r, b, threshold=.84, *, mirror=False, **part):
         spec = Feature('sp_auto_' + name, (x/1920, y/1080, r/1920, b/1080))
-        return unique_hit(frame[:, ::-1] if mirror else frame, features, spec, threshold)
+        return unique_hit(frame[:, ::-1] if mirror else frame, features, spec, threshold, **part)
 
     title = hit('obtained', 874, 182, 1046, 284, threshold=.83)
     if not title:
@@ -116,6 +117,9 @@ def read_pc(frame, task, features, mode, *, read_page=None):
     if h and not (tab or j) and (esc or alt):
         tab = hud_key(frame, features, 'hud_tab')
     home = h and (tab or j) and (esc or alt)
+    if exit_page and not (home or menu or label):
+        if name := exit_page(frame, task):
+            return Snapshot(PENDING_EXIT, payload=(name,))
     if read_page:
         result = read_page(frame, task, hit, home, menu, label)
         if result is not None:
@@ -125,13 +129,14 @@ def read_pc(frame, task, features, mode, *, read_page=None):
             return Snapshot()
         key = ENTRY[mode]
         if key == 'roam_entry':
-            pos = todo_point(hit)
+            pos = todo_point(hit, (1., 1.03))
             if not pos and bag_moved(hit):
                 return page(MENU, payload=(TODO_LOCKED,))
         else:
             box = {'signin': (375, 445, 520, 512), 'mail': (1381, 296, 1450, 357),
                    'detective': (1395, 392, 1535, 516)}[mode]
-            pos = hit(key, *box, threshold=.85)
+            # 2560×1440 和 1280×720 下入口的字缩放回来大 3%，原大可能差一点。门槛不变，多比一档。
+            pos = hit(key, *box, threshold=.85) or hit(key, *box, threshold=.85, scale=1.03)
         return page(MENU, (Target(key, pos),) if pos else ())
     events = mode == 'signin' and hit('events_anchor', 50, 28, 286, 106)
     mail = mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115)

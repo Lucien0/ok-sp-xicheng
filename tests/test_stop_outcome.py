@@ -193,7 +193,7 @@ class CombatTests(RunCase):
                     self.raised = error
                     raise
         self.raised = None
-        with patch.object(combat, 'run_combat', run):
+        with patch.object(combat, 'run_combat', autospec=True, side_effect=run):
             sim, result, _ = fights.play('独立战斗', fights.frames(sequence), config=task.config, **options)
         if not options.get('fail_release'):
             self.assertEqual(sim.down, set(), '停止后仍有键按住')
@@ -646,6 +646,13 @@ class HotelTests(RunCase):
         self.assertNotIn('住宿激励', line)
         self.assertFalse(self.shown[-1].record)
 
+    def test_hotel_stop_keeps_the_full_room_reading(self):
+        scene = hotels.scene
+        self.stay([scene('unknown', (9, 12), 'II'), scene('unknown'), scene('paid')], settings={'旅馆难度': '难度 II'})
+        evidence = '本帧房号未读到；确认房号=(9, 12)，本帧=None，本帧难度=未读到；'
+        self.assertEqual(self.task.info['旅馆定位'], evidence)
+        self.assertIn('停止前证据：' + evidence, self.shown[0].detail)
+
     def test_evidence_row_is_redacted_before_the_details(self):
         evidence = '没读到选门提示，直接找门；确认房号=(1, 10)，本帧=(1, 10)；'
         for secret in SECRETS:
@@ -888,7 +895,7 @@ class TrainingSingleTests(Training):
                     self.native.click_client, self.native.activity_keys = self.game.click, self.game.keys
                     self.native.send_reward_esc, self.native.send_reward_point = self.game.esc, self.game.point
                     with patch.object(tr, 'monotonic', self.game.clock), patch.object(training_nav, 'monotonic', self.game.clock), \
-                            patch.object(tr.combat, 'run_combat', self.game.combat):
+                            patch.object(tr.combat, 'run_combat', autospec=True, side_effect=self.game.combat):
                         task.sleep = self.game.sleep
                         task.run()
         self.assertEqual(task.info[tr.STOP], '未确认历练下一步，停止操作')
