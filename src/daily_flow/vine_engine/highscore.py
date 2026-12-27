@@ -128,8 +128,8 @@ def _samples(cards, st, count=SAMPLES):
     while len(out) < count:
         deck = list(pool)
         rng.shuffle(deck)
-        for first in deck[:count - len(out)]:
-            rest = [c for c in deck if c != first]
+        for idx, first in enumerate(deck[:count - len(out)]):
+            rest = deck[:idx] + deck[idx + 1:]
             rng.shuffle(rest)
             out.append((first, *rest))
     return out

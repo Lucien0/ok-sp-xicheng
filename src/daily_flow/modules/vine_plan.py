@@ -109,6 +109,11 @@ class Strategy:
             raise ValueError('手牌、比分或次数异常')
         st = dict(plays=plays, disc=discards, last_play=plays == 1, levels=levels,
                   knowers=self.knowers, seen=self.seen, money=self.money, cur_round=self.round)
+        if self.role == 3:
+            st['no_face'] = True
+        elif self.role == 6:
+            st['suits'] = 'MF'
+            st['copies'] = 2
         if plays + discards > 0:
             sizes = len(cards), plays, discards
             if self.round_shape is not None:

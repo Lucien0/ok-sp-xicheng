@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from src.daily_flow.modules import vine_plan
 from src.daily_flow.modules.vine_shop import Offer
-from src.daily_flow.vine_engine import es_value, highscore
+from src.daily_flow.vine_engine import es_value, highscore, rollout, strategy
 
 
 class VineHighscoreTest(unittest.TestCase):
@@ -26,18 +26,78 @@ class VineHighscoreTest(unittest.TestCase):
         self.assertEqual(first[0], 'play')
         self.assertTrue(set(first[1]).isdisjoint(range(5)))
 
-    def test_supports_all_roles_and_masked_cards_without_mutating_state(self):
-        cards = 'aB kR ?? 9B 8B 7B 4G 2R'.split()
+    def test_role3_passes_no_face_and_excludes_face_cards_from_unseen_pool(self):
+        cards = 'aB tR 9B 8G 7Y 5R 4B 2G'.split()
+        st = vine_plan.Strategy()
+        st.policy = vine_plan.HIGHSCORE_POLICY
+        st.role = 3
+        captured = {}
+        orig = highscore.choose
+
+        def spy(hand, state, need):
+            captured['hand'] = list(hand)
+            captured['state'] = dict(state)
+            return orig(hand, state, need)
+
+        with patch.object(highscore, 'choose', side_effect=spy):
+            st.decide(cards, 2, 3, 900, {})
+        self.assertTrue(captured['state'].get('no_face'))
+        pool = strategy.unseen(captured['hand'], captured['state'])
+        self.assertEqual(pool, rollout.unseen(captured['hand'], captured['state']))
+        self.assertEqual(len(pool), 32)
+        self.assertFalse(any(c[0] in 'JQK' for c in pool))
+        samples = highscore._samples(captured['hand'], captured['state'], count=8)
+        self.assertTrue(all(len(s) == 32 and not any(c[0] in 'JQK' for c in s) for s in samples))
+
+    def test_role6_passes_two_suit_deck_and_preserves_duplicate_counts(self):
+        cards = 'aY aY kG qG 9Y 7G 5Y 2G'.split()
+        st = vine_plan.Strategy()
+        st.policy = vine_plan.HIGHSCORE_POLICY
+        st.role = 6
+        st.seen = ['KM']
+        captured = {}
+        orig = highscore.choose
+
+        def spy(hand, state, need):
+            captured['hand'] = list(hand)
+            captured['state'] = dict(state)
+            return orig(hand, state, need)
+
+        with patch.object(highscore, 'choose', side_effect=spy):
+            st.decide(cards, 2, 3, 900, {})
+        self.assertEqual(captured['state'].get('suits'), 'MF')
+        self.assertEqual(captured['state'].get('copies'), 2)
+        pool = strategy.unseen(captured['hand'], captured['state'])
+        self.assertEqual(len(pool), 52 - 8 - 1)
+        self.assertTrue(set(c[1] for c in pool) <= {'M', 'F'})
+        self.assertEqual(pool.count('AM'), 0)
+        self.assertEqual(pool.count('KM'), 1)
+        self.assertEqual(pool.count('QF'), 1)
+        self.assertEqual(pool.count('2M'), 2)
+        samples = highscore._samples(captured['hand'], captured['state'], count=8)
+        self.assertTrue(all(len(s) == len(pool) and set(c[1] for c in s) <= {'M', 'F'} for s in samples))
+
+    def test_masked_slots_never_selected_on_play_or_discard(self):
+        cases = [
+            ('?? aB kR 9B ?? 8B 7B 4G'.split(), 2, 3, 900, {0, 4}),
+            ('aY kY qY jY 9Y ?? 4G ??'.split(), 0, 1, 100, {5, 7}),
+            ('?? aR 9G 7B 5Y 4R 2G ??'.split(), 2, 1, 1200, {0, 7}),
+        ]
+        seen_actions = set()
         for role in (1, 3, 6):
-            st = vine_plan.Strategy()
-            st.policy = vine_plan.HIGHSCORE_POLICY
-            st.role = role
-            action, idx, kind, score = st.decide(cards, 2, 3, 900, {})
-            self.assertEqual(st.decision_trace['path'], 'highscore')
-            self.assertIn(action, ('play', 'discard'))
-            self.assertTrue(1 <= len(idx) <= 5)
-            self.assertNotIn(2, idx)
-            self.assertGreater(score, 0)
+            for cards, disc, plays, needed, masked in cases:
+                st = vine_plan.Strategy()
+                st.policy = vine_plan.HIGHSCORE_POLICY
+                st.role = role
+                action, idx, kind, score = st.decide(cards, disc, plays, needed, {})
+                seen_actions.add(action)
+                self.assertEqual(st.decision_trace['path'], 'highscore')
+                self.assertIn(action, ('play', 'discard'))
+                self.assertTrue(1 <= len(idx) <= 5)
+                self.assertTrue(set(idx).isdisjoint(masked))
+                self.assertTrue(all(cards[i] != '??' for i in idx))
+                self.assertGreater(score, 0)
+        self.assertEqual(seen_actions, {'play', 'discard'})
 
     def test_reproducible_and_no_state_mutation(self):
         hand = list(map(vine_plan.convert, self.CARDS))
