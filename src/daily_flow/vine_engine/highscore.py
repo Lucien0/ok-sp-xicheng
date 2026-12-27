@@ -14,6 +14,7 @@ from . import strategy
 SAMPLES = 192
 MAX_OPTIONS = 24
 PRUNE_AT = (32, 80)
+RUNS = tuple(advise.RANKS[i:i + 5] for i in range(9)) + ('A2345',)
 
 
 def _rank_idx(card):
@@ -70,8 +71,7 @@ def _discard_options(cards, choices, alliance):
         ids = [i for i in singles if (('M' if cards[i][1] in 'MR' else 'S') if alliance else cards[i][1]) == suit]
         if len(ids) >= 3:
             yield hold(ids)
-    for start in range(9):
-        run = advise.RANKS[start:start + 5]
+    for run in RUNS:
         ids = {}
         for i in singles:
             if cards[i][0] in run:
@@ -265,8 +265,7 @@ def choose(cards, st, need):
                 keep_cards = list(used)
             elif gap <= 360 or (p > 1 and gap <= 880):
                 keep_cards = list(used)
-                for start in range(8, -1, -1):
-                    run = advise.RANKS[start:start + 5]
+                for run in reversed(RUNS):
                     found = [ranks[r][0] for r in run if r in ranks]
                     if len(found) == 4:
                         keep_cards = found
