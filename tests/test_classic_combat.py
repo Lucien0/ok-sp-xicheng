@@ -77,6 +77,28 @@ class SoundAlertTests(unittest.TestCase):
         self.assertIsNotNone(listener.poll(now=10.12, max_age=0.18))
         self.assertIsNone(listener.poll(now=10.30, max_age=0.18))
 
+    def test_bundled_assets_sounds_load_and_match(self):
+        assets_dir = Path(__file__).resolve().parents[1] / 'assets' / 'sounds'
+        matcher = sound_alert.SoundMatcher()
+        self.assertGreaterEqual(matcher.load_directory(assets_dir), 2)
+        self.assertTrue(matcher.ready)
+
+        parry_wave = sound_alert.load_wav_mono(assets_dir / 'parry_cross.wav', sound_alert.SAMPLE_RATE)
+        dodge_wave = sound_alert.load_wav_mono(assets_dir / 'dodge_cross.wav', sound_alert.SAMPLE_RATE)
+        win_len = int(sound_alert.SAMPLE_RATE * 0.25)
+
+        buf_p = np.zeros(win_len, dtype=np.float32)
+        buf_p[500:500 + parry_wave.size] = parry_wave
+        hit_p = matcher.match(buf_p, now=1.0)
+        self.assertIsNotNone(hit_p)
+        self.assertEqual(hit_p.kind, 'parry')
+
+        buf_d = np.zeros(win_len, dtype=np.float32)
+        buf_d[500:500 + dodge_wave.size] = dodge_wave
+        hit_d = matcher.match(buf_d, now=2.0)
+        self.assertIsNotNone(hit_d)
+        self.assertEqual(hit_d.kind, 'dodge')
+
 
 class VisualAndFusionAlertTests(unittest.TestCase):
     def test_visual_detects_cross_gold_and_red_beams_but_ignores_fullscreen_tint_and_slashes(self):
