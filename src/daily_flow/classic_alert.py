@@ -173,18 +173,19 @@ class ClassicAlertDetector:
         self._last_visual: tuple[str, float] | None = None
         self._last_emit: dict[str, float] = {'parry': -1e9, 'dodge': -1e9}
 
-    def start(self, pid: int = 0) -> None:
+    def reset(self) -> None:
+        self.sound.reset()
         self.visual.reset()
         self._last_visual = None
         self._last_emit = {'parry': -1e9, 'dodge': -1e9}
+    def start(self, pid: int = 0) -> None:
+        self.reset()
         if self.strategy != STRATEGY_VISUAL and pid > 0:
             self.sound.start(pid)
 
     def stop(self) -> None:
         self.sound.stop()
-        self.visual.reset()
-        self._last_visual = None
-        self._last_emit = {'parry': -1e9, 'dodge': -1e9}
+        self.reset()
 
     def _emit_once(self, kind: str, stamp: float, reading: AlertReading) -> AlertReading:
         if stamp - self._last_emit[kind] < self.visual.cooldown:
@@ -203,7 +204,7 @@ class ClassicAlertDetector:
         elif vis.dodge:
             self._last_visual = ('dodge', stamp)
 
-        snd = self.sound.poll(stamp, max_age=self.cross_window) if use_sound else None
+        snd = self.sound.poll(stamp, max_age=self.cross_window, consume=self.strategy != STRATEGY_BOTH) if use_sound else None
 
         if self.strategy == STRATEGY_VISUAL:
             return vis
@@ -221,8 +222,9 @@ class ClassicAlertDetector:
         if self.strategy == STRATEGY_BOTH:
             if snd is not None and self._last_visual is not None:
                 v_kind, v_at = self._last_visual
-                if v_kind == snd.kind and abs(stamp - v_at) <= self.cross_window:
-                    self.sound.clear()
+                if (v_kind == snd.kind and 0 <= stamp - v_at <= self.cross_window
+                        and abs(snd.at - v_at) <= self.cross_window):
+                    self.sound.clear(snd)
                     self._last_visual = None
                     return AlertReading(
                         parry=snd.kind == 'parry',
@@ -236,7 +238,6 @@ class ClassicAlertDetector:
 
         # STRATEGY_AUTO：有音效命中或视觉十字光束即触发，同类型冷却内跨来源去重
         if snd is not None:
-            self.sound.clear()
             return self._emit_once(
                 snd.kind,
                 stamp,

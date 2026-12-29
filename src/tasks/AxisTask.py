@@ -67,7 +67,6 @@ class AxisPlayer(classic_combat.ClassicPlayer):
             untimed=untimed,
             detector=detector,
             force_classic=False,
-            auto_finish=not axis_handles_finish,
             axis_handles_finish=axis_handles_finish,
         )
 

@@ -4,7 +4,7 @@
 仅使用标准库 wave、comtypes 与 numpy。
 
 参考 ok-nte / ZZZSoundTrigger 的进程回环与高通互相关思路：
-- 模板目录：优先读用户 configs/sounds/，其次读随包 assets/sounds/。
+- 模板目录：仅从用户 configs/sounds/ 加载；不随包分发游戏内录音。
 - 命名约定：parry*.wav 对应化解（右键），dodge*.wav 对应闪避（Shift）。
 - 若未提供对应 wav 模板，监听安全降级为空，不阻塞战斗循环。
 """
@@ -213,7 +213,7 @@ class SoundMatcher:
 
 def default_sound_dirs(root: Path | None = None) -> tuple[Path, ...]:
     base = root or Path(__file__).resolve().parents[2]
-    return (base / 'configs' / 'sounds', base / 'assets' / 'sounds')
+    return (base / 'configs' / 'sounds',)
 
 
 def _is_win_loopback_supported() -> bool:
@@ -492,7 +492,7 @@ class SoundAlertListener:
     ):
         self.matcher = matcher or SoundMatcher()
         if matcher is None:
-            for folder in (sound_dirs or default_sound_dirs()):
+            for folder in (default_sound_dirs() if sound_dirs is None else sound_dirs):
                 self.matcher.load_directory(folder)
         self.window_samples = int(round(self.matcher.sample_rate * window_seconds))
         self.ring_samples = int(round(self.matcher.sample_rate * max(ring_seconds, window_seconds)))
@@ -501,6 +501,7 @@ class SoundAlertListener:
         self._ring: deque[np.ndarray] = deque()
         self._ring_len = 0
         self._capture: ProcessAudioCapture | None = None
+        self._generation = 0
         self._last_hit: SoundHit | None = None
         self._last_fire_at: dict[str, float] = {'parry': -1e9, 'dodge': -1e9}
 
@@ -512,6 +513,8 @@ class SoundAlertListener:
         if pid <= 0:
             return False
         self.stop()
+        if not self.ready:
+            return False
         self._capture = ProcessAudioCapture(pid, self.feed, sample_rate=self.matcher.sample_rate)
         return self._capture.start()
 
@@ -519,13 +522,16 @@ class SoundAlertListener:
         if self._capture is not None:
             self._capture.stop()
             self._capture = None
+        self.reset()
 
     def feed(self, chunk: np.ndarray, now: float | None = None) -> SoundHit | None:
         """注入音频分片（线上由 WASAPI 回调，离线单测可直接调用）。"""
         arr = np.asarray(chunk, dtype=np.float32).reshape(-1)
         if arr.size == 0:
             return None
+        stamp = time.monotonic() if now is None else now
         with self._lock:
+            generation = self._generation
             self._ring.append(arr)
             self._ring_len += arr.size
             while self._ring_len - self._ring[0].size >= self.ring_samples:
@@ -533,11 +539,11 @@ class SoundAlertListener:
             if self._ring_len < self.window_samples or not self.matcher.ready:
                 return None
             window = self._tail_locked(self.window_samples)
-        hit = self.matcher.match(window, now=now)
+        hit = self.matcher.match(window, now=stamp)
         if hit is None:
             return None
         with self._lock:
-            if hit.at - self._last_fire_at[hit.kind] < self.cooldown:
+            if generation != self._generation or hit.at - self._last_fire_at[hit.kind] < self.cooldown:
                 return None
             self._last_fire_at[hit.kind] = hit.at
             self._last_hit = hit
@@ -555,15 +561,26 @@ class SoundAlertListener:
         with self._lock:
             return self._tail_locked(count).copy()
 
-    def poll(self, now: float | None = None, *, max_age: float = 0.18) -> SoundHit | None:
-        """读取有效期内最近一次音效命中（不消费，由调用方或超时自然过期）。"""
+    def poll(self, now: float | None = None, *, max_age: float = 0.18, consume: bool = False) -> SoundHit | None:
+        """读取有效期内最近一次音效命中；consume=True 时原子消费。"""
         stamp = time.monotonic() if now is None else now
         with self._lock:
             hit = self._last_hit
-            if hit is None or stamp - hit.at > max_age:
+            if hit is None or not 0 <= stamp - hit.at <= max_age:
                 return None
+            if consume:
+                self._last_hit = None
             return hit
 
-    def clear(self) -> None:
+    def clear(self, hit: SoundHit | None = None) -> None:
         with self._lock:
+            if hit is None or self._last_hit is hit:
+                self._last_hit = None
+
+    def reset(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._ring.clear()
+            self._ring_len = 0
             self._last_hit = None
+            self._last_fire_at = {'parry': -1e9, 'dodge': -1e9}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -77,27 +78,37 @@ class SoundAlertTests(unittest.TestCase):
         self.assertIsNotNone(listener.poll(now=10.12, max_age=0.18))
         self.assertIsNone(listener.poll(now=10.30, max_age=0.18))
 
-    def test_bundled_assets_sounds_load_and_match(self):
-        assets_dir = Path(__file__).resolve().parents[1] / 'assets' / 'sounds'
-        matcher = sound_alert.SoundMatcher()
-        self.assertGreaterEqual(matcher.load_directory(assets_dir), 2)
-        self.assertTrue(matcher.ready)
+    def test_only_local_templates_are_loaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / 'configs' / 'sounds'
+            assets = root / 'assets' / 'sounds'
+            sound_alert.save_wav_mono(assets / 'dodge_test.wav', _make_tone(2900, rate=48000))
+            self.assertFalse(sound_alert.SoundAlertListener(sound_dirs=sound_alert.default_sound_dirs(root)).ready)
+            sound_alert.save_wav_mono(folder / 'parry_test.wav', _make_tone(3200, rate=48000))
+            listener = sound_alert.SoundAlertListener(sound_dirs=sound_alert.default_sound_dirs(root))
+            self.assertTrue(listener.ready)
+            self.assertEqual(len(listener.matcher.templates['dodge']), 0)
 
-        parry_wave = sound_alert.load_wav_mono(assets_dir / 'parry_cross.wav', sound_alert.SAMPLE_RATE)
-        dodge_wave = sound_alert.load_wav_mono(assets_dir / 'dodge_cross.wav', sound_alert.SAMPLE_RATE)
-        win_len = int(sound_alert.SAMPLE_RATE * 0.25)
+    def test_future_hit_rejected_and_sound_only_consumed_once(self):
+        listener = sound_alert.SoundAlertListener(sound_dirs=())
+        listener._last_hit = sound_alert.SoundHit('parry', 1.0, 'test', 10)
+        self.assertIsNone(listener.poll(9.99))
+        detector = classic_alert.ClassicAlertDetector(strategy=classic_alert.STRATEGY_SOUND, sound=listener)
+        self.assertTrue(detector.observe(None, 10.01).parry)
+        self.assertFalse(detector.observe(None, 10.02).parry)
 
-        buf_p = np.zeros(win_len, dtype=np.float32)
-        buf_p[500:500 + parry_wave.size] = parry_wave
-        hit_p = matcher.match(buf_p, now=1.0)
-        self.assertIsNotNone(hit_p)
-        self.assertEqual(hit_p.kind, 'parry')
-
-        buf_d = np.zeros(win_len, dtype=np.float32)
-        buf_d[500:500 + dodge_wave.size] = dodge_wave
-        hit_d = matcher.match(buf_d, now=2.0)
-        self.assertIsNotNone(hit_d)
-        self.assertEqual(hit_d.kind, 'dodge')
+    def test_reset_discards_ring_and_inflight_match(self):
+        matcher = sound_alert.SoundMatcher(sample_rate=16000)
+        matcher.add_template('parry', 'test', _make_tone(3000))
+        listener = sound_alert.SoundAlertListener(matcher)
+        def match(window, now):
+            listener.reset()
+            return sound_alert.SoundHit('parry', 1.0, 'test', now)
+        with patch.object(matcher, 'match', side_effect=match):
+            self.assertIsNone(listener.feed(np.ones(3200), now=10.0))
+        self.assertIsNone(listener.poll(10.0))
+        self.assertEqual(listener.recent_audio().size, 0)
 
 
 class VisualAndFusionAlertTests(unittest.TestCase):
@@ -159,10 +170,10 @@ class ClassicPlayerTests(unittest.TestCase):
         vis = classic_alert.VisualFlashDetector()
         det = classic_alert.ClassicAlertDetector(strategy=classic_alert.STRATEGY_VISUAL, visual=vis)
         player = classic_combat.ClassicPlayer(
-            detector=det, force_classic=True, auto_finish=True, signal_hold=0.14, parry_delay=0.08,
+            detector=det, force_classic=True, signal_hold=0.14, parry_delay=0.08,
         )
         task = SimpleNamespace(config={combat.OPTIONAL['parry']: True, combat.OPTIONAL['dodge']: True})
-        self.assertTrue(player.options(task)[combat.FINISH])
+        self.assertFalse(player.options(task).get(combat.FINISH, False))
 
         base = _blank_frame()
         gold = _cross_beam_frame((40, 215, 250))
@@ -183,6 +194,79 @@ class ClassicPlayerTests(unittest.TestCase):
             self.assertFalse(player.step(base, task, None, now=1.30)['parry'])
         finally:
             combat.Player.step = orig
+
+
+    def test_slow_frames_confirm_through_real_decision_and_reset(self):
+        task = SimpleNamespace(config={combat.OPTIONAL['parry']: True, combat.OPTIONAL['dodge']: True})
+        frame = _blank_frame()
+        base = {'page': 'combat', 'layout': 'classic', 'timed': True, 'parry': False, 'dodge': False}
+        for kind in ('parry', 'dodge'):
+            for reconnect in (False, True):
+                detector = classic_alert.ClassicAlertDetector(strategy=classic_alert.STRATEGY_VISUAL)
+                player = classic_combat.ClassicPlayer(detector=detector, force_classic=True, parry_delay=0)
+                decision = combat.Decision()
+                reading = classic_alert.AlertReading(**{kind: True})
+                with patch.object(combat.Player, 'step', return_value=base), patch.object(
+                    detector, 'observe', side_effect=[reading, classic_alert.AlertReading()]
+                ):
+                    first = player.step(frame, task, None, now=1.0)
+                    self.assertIsNone(decision.next_action(first, task.config, 1.0))
+                    if reconnect:
+                        detector._last_visual = (kind, 1.)
+                        detector.sound._last_hit = sound_alert.SoundHit(kind, 1., 'test', 1.)
+                        player.reset_recognition()
+                        self.assertIsNone(detector._last_visual)
+                        self.assertIsNone(detector.sound._last_hit)
+                        decision.interrupt(1.16)
+                    second = player.step(frame.copy(), task, None, now=1.16)
+                    self.assertEqual(decision.next_action(second, task.config, 1.16),
+                                     None if reconnect else kind)
+
+    def test_default_parry_delay_on_slow_frames(self):
+        task = SimpleNamespace(config={combat.OPTIONAL['parry']: True})
+        base = {'page': 'combat', 'layout': 'classic', 'timed': True, 'parry': False, 'dodge': False}
+        detector = classic_alert.ClassicAlertDetector(strategy=classic_alert.STRATEGY_VISUAL)
+        player = classic_combat.ClassicPlayer(detector=detector, force_classic=True)
+        decision = combat.Decision()
+        with patch.object(combat.Player, 'step', return_value=base), patch.object(
+            detector, 'observe', side_effect=[classic_alert.AlertReading(parry=True), classic_alert.AlertReading(),
+                                              classic_alert.AlertReading()]
+        ):
+            for stamp in (1., 1.16):
+                self.assertIsNone(decision.next_action(player.step(None, task, None, now=stamp),
+                                                       task.config, stamp))
+            self.assertEqual(decision.next_action(player.step(None, task, None, now=1.32),
+                                                  task.config, 1.32), 'parry')
+
+    def test_duplicate_time_and_stale_gap_do_not_confirm(self):
+        task = SimpleNamespace(config={combat.OPTIONAL['dodge']: True})
+        base = {'page': 'combat', 'layout': 'classic', 'timed': True, 'parry': False, 'dodge': False}
+        for next_stamp in (1.0, 1.7):
+            detector = classic_alert.ClassicAlertDetector(strategy=classic_alert.STRATEGY_VISUAL)
+            player = classic_combat.ClassicPlayer(detector=detector, force_classic=True)
+            with patch.object(combat.Player, 'step', return_value=base), patch.object(
+                detector, 'observe', side_effect=[classic_alert.AlertReading(dodge=True), classic_alert.AlertReading()]
+            ):
+                self.assertTrue(player.step(None, task, None, now=1.0)['dodge'])
+                self.assertFalse(player.step(None, task, None, now=next_stamp)['dodge'])
+
+    def test_player_uses_real_audio_clock_not_task_clock(self):
+        detector = classic_alert.ClassicAlertDetector(strategy=classic_alert.STRATEGY_SOUND)
+        player = classic_combat.ClassicPlayer(detector=detector, force_classic=True)
+        task = SimpleNamespace(config={combat.OPTIONAL['parry']: True})
+        detector.sound._last_hit = sound_alert.SoundHit('parry', 1., 'test', 10.)
+        base = {'page': 'combat', 'layout': 'classic', 'timed': True, 'parry': False, 'dodge': False}
+        with patch.object(combat.Player, 'step', return_value=base), patch.object(classic_combat, 'monotonic', return_value=11.):
+            self.assertFalse(player.step(None, task, None, now=5.)['parry'])
+            self.assertFalse(player.step(None, task, None, now=5.16)['parry'])
+
+    def test_explicit_finish_switch_and_axis_exclusivity(self):
+        task = SimpleNamespace(config={combat.FINISH: False})
+        player = classic_combat.ClassicPlayer(force_classic=True)
+        self.assertFalse(player.options(task)[combat.FINISH])
+        task.config[combat.FINISH] = True
+        self.assertTrue(player.options(task)[combat.FINISH])
+        self.assertFalse(classic_combat.ClassicPlayer(axis_handles_finish=True).options(task)[combat.FINISH])
 
 
 if __name__ == '__main__':
